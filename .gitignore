@@ -1,0 +1,6 @@
+out/
+bin/
+.vscode/
+.idea/
+*.class
+.DS_Store
