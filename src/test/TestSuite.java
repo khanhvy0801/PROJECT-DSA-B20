@@ -1,6 +1,10 @@
 package test;
 
 import algorithms.NaiveMultiplier;
+import algorithms.BlockedMultiplier;
+import memory.BlockSizeCalculator;
+import memory.ScratchMemoryManager;
+import memory.TrafficCounter;
 import model.*;
 
 public class TestSuite {
@@ -13,6 +17,12 @@ public class TestSuite {
         testIdentityAndZero();
         testTinyShapes();
         testFromArrayRejectsBadInput();
+        testBlockSizeCalculator();
+        testScratchMemoryManager();
+        testTrafficCounter();
+        testBlockedAgainstNaive();
+        testBlockedEdgeTilesAndProgress();
+        testBlockedRejectsSmallBudget();
         System.out.println(passed + " passed, " + failed + " failed");
         if (failed > 0) System.exit(1);
     }
@@ -73,4 +83,83 @@ public class TestSuite {
         check("fromArray rejects null", nullRejected);
         check("fromArray rejects ragged", raggedRejected);
     }
+
+    static void testBlockSizeCalculator() {
+        check("block size 65536 bytes = 52", BlockSizeCalculator.compute(65536) == 52);
+        check("block size below minimum = 0", BlockSizeCalculator.compute(23) == 0);
+        check("block size exact minimum = 1", BlockSizeCalculator.compute(24) == 1);
+        int b = BlockSizeCalculator.compute(65536);
+        check("block size fits budget", BlockSizeCalculator.bytesNeeded(b) <= 65536);
+        check("next block does not fit", BlockSizeCalculator.bytesNeeded(b + 1) > 65536);
+    }
+
+    static void testScratchMemoryManager() {
+        ScratchMemoryManager manager = new ScratchMemoryManager(1000);
+        double[] first = manager.allocate(50);
+        check("scratch current after allocate", manager.currentBytes() == 400);
+        check("scratch remaining after allocate", manager.remainingBytes() == 600);
+        double[] second = manager.allocate(25);
+        check("scratch peak tracks maximum", manager.peakBytes() == 600);
+        manager.release(first);
+        check("scratch current after release", manager.currentBytes() == 200);
+        manager.release(second);
+        check("scratch fully released", manager.currentBytes() == 0 && manager.remainingBytes() == 1000);
+        check("scratch peak is retained", manager.peakBytes() == 600);
+        boolean exceeded = false;
+        try { manager.allocate(126); } catch (IllegalStateException e) { exceeded = true; }
+        check("scratch budget enforced", exceeded);
+    }
+
+    static void testTrafficCounter() {
+        check("naive traffic 4x4x4 = 144", TrafficCounter.naiveTraffic(4, 4, 4) == 144);
+        check("blocked traffic 4x4x4 b=2 = 80", TrafficCounter.blockedTraffic(4, 4, 4, 2) == 80);
+        TrafficCounter counter = new TrafficCounter();
+        counter.add(10); counter.add(5);
+        check("traffic add and total", counter.total() == 15);
+        counter.reset();
+        check("traffic reset", counter.total() == 0);
+    }
+
+    static void testBlockedAgainstNaive() {
+        NaiveMultiplier naive = new NaiveMultiplier();
+        BlockedMultiplier blocked = new BlockedMultiplier();
+        int[][] shapes = {{1,1,1}, {2,3,4}, {4,4,4}, {7,5,9}, {37,41,19}, {100,73,61}};
+        boolean allCorrect = true;
+        for (int i = 0; i < shapes.length; i++) {
+            int m = shapes[i][0], n = shapes[i][1], p = shapes[i][2];
+            Matrix a = MatrixUtils.randomInts(m, n, -5, 5, 100 + i);
+            Matrix b = MatrixUtils.randomInts(n, p, -5, 5, 200 + i);
+            Matrix expected = naive.multiply(a, b, 0, ProgressListener.NONE).c;
+            Result actual = blocked.multiply(a, b, 24L * 4 * 4, ProgressListener.NONE);
+            allCorrect &= MatrixUtils.equalsWithTolerance(expected, actual.c, 0);
+            allCorrect &= actual.scratchPeakBytes <= 24L * 4 * 4;
+            allCorrect &= actual.trafficElements == TrafficCounter.blockedTraffic(m, n, p, actual.blockSize);
+        }
+        check("blocked equals naive across rectangular and edge shapes", allCorrect);
+    }
+
+    static void testBlockedEdgeTilesAndProgress() {
+        Matrix a = MatrixUtils.randomInts(5, 7, -3, 3, 11);
+        Matrix b = MatrixUtils.randomInts(7, 6, -3, 3, 12);
+        Matrix expected = NAIVE.multiply(a, b, 0, ProgressListener.NONE).c;
+        final int[] callbacks = {0};
+        Result result = new BlockedMultiplier(2).multiply(a, b, 24L * 4, (r0, r1, c0, c1) -> {
+            callbacks[0]++;
+            if (r0 < 0 || r1 > 5 || c0 < 0 || c1 > 6 || r0 >= r1 || c0 >= c1)
+                throw new AssertionError("Invalid progress region");
+        });
+        check("forced block size respects budget", result.blockSize == 2 && result.scratchPeakBytes == 96);
+        check("edge tiles produce correct result", MatrixUtils.equalsWithTolerance(expected, result.c, 0));
+        check("progress callback once per output tile", callbacks[0] == 9);
+        check("blocked traffic matches formula", result.trafficElements == TrafficCounter.blockedTraffic(5, 7, 6, 2));
+    }
+
+    static void testBlockedRejectsSmallBudget() {
+        boolean rejected = false;
+        try {
+            new BlockedMultiplier().multiply(new Matrix(1, 1), new Matrix(1, 1), 23, ProgressListener.NONE);
+        } catch (IllegalArgumentException e) { rejected = e.getMessage().contains("24 bytes"); }
+        check("blocked rejects budget below 24 bytes", rejected);
+    }
+
 }
