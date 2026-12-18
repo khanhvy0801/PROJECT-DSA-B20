@@ -2,6 +2,9 @@ package test;
 
 import algorithms.NaiveMultiplier;
 import algorithms.BlockedMultiplier;
+import benchmark.BenchmarkRecord;
+import benchmark.BenchmarkRunner;
+import benchmark.CsvWriter;
 import memory.BlockSizeCalculator;
 import memory.ScratchMemoryManager;
 import memory.TrafficCounter;
@@ -23,6 +26,9 @@ public class TestSuite {
         testBlockedAgainstNaive();
         testBlockedEdgeTilesAndProgress();
         testBlockedRejectsSmallBudget();
+        testMedian();
+        testMeasureNaive();
+        testCsvLine();
         System.out.println(passed + " passed, " + failed + " failed");
         if (failed > 0) System.exit(1);
     }
@@ -162,4 +168,30 @@ public class TestSuite {
         check("blocked rejects budget below 24 bytes", rejected);
     }
 
+    static void testMedian() {
+        check("median odd length", BenchmarkRunner.median(new double[]{5, 7, 6, 90, 6}) == 6);
+        check("median even length", BenchmarkRunner.median(new double[]{4, 1, 3, 2}) == 2.5);
+    }
+
+    static void testMeasureNaive() {
+        Matrix a = MatrixUtils.randomInts(8, 6, -10, 10, 1);
+        Matrix b = MatrixUtils.randomInts(6, 5, -10, 10, 2);
+        BenchmarkRecord r = new BenchmarkRunner(1, 3).measure(NAIVE, a, b, 0, null);
+        check("benchmark result is correct", r.correct);
+        check("benchmark shape", r.m == 8 && r.n == 6 && r.p == 5);
+        check("benchmark traffic", r.trafficElements == 2 * 8 * 6 * 5 + 8 * 5);
+
+        Matrix wrong = new Matrix(8, 5);
+        BenchmarkRecord bad = new BenchmarkRunner(0, 1).measure(NAIVE, a, b, 0, wrong);
+        check("benchmark detects wrong result", !bad.correct);
+    }
+
+    static void testCsvLine() {
+        BenchmarkRecord r = new BenchmarkRecord();
+        r.method = "Naive i-j-k";
+        r.medianMillis = 1.5;
+        check("csv uses a dot for decimals", CsvWriter.toLine(r).contains(",1.500000,"));
+        check("csv column count",
+                CsvWriter.toLine(r).split(",").length == CsvWriter.header().split(",").length);
+    }
 }
