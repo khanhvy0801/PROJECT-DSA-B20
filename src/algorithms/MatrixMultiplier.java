@@ -7,5 +7,5 @@ import model.Result;
 
 public interface MatrixMultiplier {
     String name();
-    Result multiply(Matrix a, Matrix b, long scratchPeakBytes, ProgressListener listener);
+    Result multiply(Matrix a, Matrix b, long scratchBudgetBytes, ProgressListener listener);
 }
