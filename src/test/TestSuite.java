@@ -20,6 +20,12 @@ public class TestSuite {
         testIdentityAndZero();
         testTinyShapes();
         testFromArrayRejectsBadInput();
+        testBlockSizeCalculator();
+        testScratchMemoryManager();
+        testTrafficFormulas();
+        testBlockedDemoAndOddShapes();
+        testBlockedRandomShapesAgainstNaive();
+        testBlockedBudgetAndForcedBlock();
         testMedian();
         testMeasureNaive();
         testCsvLine();
