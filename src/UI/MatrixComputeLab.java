@@ -10,6 +10,8 @@ import javax.swing.table.*;
 import java.awt.*;
 import java.io.File;
 import java.io.IOException;
+import java.math.BigDecimal;
+import java.math.MathContext;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -60,6 +62,7 @@ public class MatrixComputeLab extends JFrame {
     private int shown, batchStart;
     private String replayName = "", rejectNote = "";   // rejectNote: why a method was skipped (kept in the status line)
     private javax.swing.Timer replayTimer;
+    private Runnable pendingCards;                       // fills the result cards once the run + replay are finished
 
     public MatrixComputeLab() {
         super("Matrix Compute Lab - Matrix Computing under Memory Limits");
@@ -72,7 +75,7 @@ public class MatrixComputeLab extends JFrame {
         title.setFont(title.getFont().deriveFont(Font.BOLD, 20f));
         title.setBorder(new EmptyBorder(8, 4, 8, 4));
         JPanel cards = new JPanel(new GridLayout(1, 4, 8, 0)), south = new JPanel(new BorderLayout(0, 4));
-        for (Card c : new Card[]{cardOk, cardTime, cardScratch, cardTraffic}) cards.add(c);
+        for (Card c : allCards()) cards.add(c);
         south.add(statusLabel, BorderLayout.NORTH);
         south.add(cards);
         JPanel root = new JPanel(new BorderLayout(8, 8));
@@ -144,6 +147,7 @@ public class MatrixComputeLab extends JFrame {
     // ================================= actions =================================
     private void onDimsChanged() {
         clearResult();
+        updateHint();
         int[] d = {iv(aRows), iv(aCols), iv(bRows), iv(bCols)};
         aView.show(aModel, d[0], d[1], "A (" + d[0] + "x" + d[1] + ")");
         bView.show(bModel, d[2], d[3], "B (" + d[2] + "x" + d[3] + ")");
@@ -185,6 +189,8 @@ public class MatrixComputeLab extends JFrame {
             if (sel >= methods.size() || sel == i)
                 selected.add(methods.get(i) instanceof BlockedMultiplier ? new BlockedMultiplier(iv(blockSize)) : methods.get(i));
         runBtn.setEnabled(false);
+        pendingCards = null;
+        for (Card c : allCards()) c.set("running...", GRAY);
         setStatus("Running " + selected.size() + " method(s): " + warm + " warm-up + " + reps + " timed run(s) each ...", null);
 
         new SwingWorker<List<Run>, Void>() {
@@ -198,8 +204,9 @@ public class MatrixComputeLab extends JFrame {
                         final List<int[]> tr = new ArrayList<int[]>();
                         Matrix c = mm.multiply(a, b, budget, (r0, r1, c0, c1) -> tr.add(new int[]{r0, r1, c0, c1})).c;   // untimed run: C + regions for the replay
                         runs.add(new Run(mm.name(), rec, c, tr, maxDiff(c, ref), null));
-                    } catch (IllegalArgumentException ex) {                          // e.g. scratch budget below 24 bytes
-                        runs.add(new Run(mm.name(), null, null, null, 0, ex.getMessage()));
+                    } catch (IllegalArgumentException | IllegalStateException ex) {  // budget < 24 B (IAE) or tile does not fit the budget (ISE)
+                        runs.add(new Run(mm.name(), null, null, null, 0, ex instanceof IllegalStateException
+                                ? "block size too large for this budget (" + ex.getMessage() + ")" : ex.getMessage()));
                     }
                 }
                 return runs;
@@ -223,7 +230,6 @@ public class MatrixComputeLab extends JFrame {
     private void showRejected(String message) {
         clearResult();
         cardOk.set("REJECTED", BAD);
-        for (Card c : new Card[]{cardTime, cardScratch, cardTraffic}) c.set("-", GRAY);
         setStatus("SHAPE ERROR: " + message, BAD);
     }
     private void showRuns(Matrix a, Matrix b, long budget, List<Run> runs) {
@@ -238,7 +244,6 @@ public class MatrixComputeLab extends JFrame {
         if (ok.isEmpty()) {
             clearResult();
             cardOk.set("REJECTED", BAD);
-            for (Card c : new Card[]{cardTime, cardScratch, cardTraffic}) c.set("-", GRAY);
             setStatus(skipped.toString().trim(), BAD);
             return;
         }
@@ -249,10 +254,15 @@ public class MatrixComputeLab extends JFrame {
         trace = focus.trace;
         replayName = focus.name;
         shown = batchStart = 0;
-        cardOk.set(allOk ? "PASS" : "FAIL", allOk ? GOOD : BAD);
-        cardTime.set(String.format(Locale.ROOT, "%.3f ms (%s, median)", focus.rec.medianMillis, focus.name), GRAY);
-        cardScratch.set(human(focus.rec.scratchPeakBytes) + " / " + human(budget), GRAY);
-        cardTraffic.set(compact(focus.rec.trafficElements), GRAY);
+        final Run shownRun = focus;
+        final boolean allPass = allOk;
+        pendingCards = () -> {                           // shown only when the replay has finished
+            cardOk.set(allPass ? "PASS" : "FAIL", allPass ? GOOD : BAD);
+            cardTime.set(fmtTime(shownRun.rec.medianMillis) + " (" + shownRun.name + ", median)", GRAY);
+            cardScratch.set(human(shownRun.rec.scratchPeakBytes) + " / " + human(budget), GRAY);
+            cardTraffic.set(compact(shownRun.rec.trafficElements), GRAY);
+        };
+        for (Card c : allCards()) c.set("replaying...", GRAY);
 
         int n = ok.size();
         String[] names = new String[n];
@@ -266,7 +276,7 @@ public class MatrixComputeLab extends JFrame {
             traffic[i] = rec.trafficElements;
             scratch[i] = rec.scratchPeakBytes / 1024.0;
             resultsModel.addRow(new Object[]{++runCounter, shape, r.name, human(budget), rec.blockSize == 0 ? "-" : rec.blockSize,
-                    String.format(Locale.ROOT, "%.3f", rec.medianMillis), human(rec.scratchPeakBytes), compact(rec.trafficElements),
+                    sig(rec.medianMillis), human(rec.scratchPeakBytes), compact(rec.trafficElements),
                     fmt(r.maxErr), rec.correct ? "PASS" : "FAIL"});
         }
         timeChart.set(names, time);
@@ -289,12 +299,13 @@ public class MatrixComputeLab extends JFrame {
         cModel.fireTableStructureChanged();
         cView.show(cModel, resultC.rows, resultC.cols, "C = A x B (" + resultC.rows + "x" + resultC.cols + ")");
         rejectNote = skipped.toString();
-        setStatus("Done. Replaying " + replayName + " ..." + rejectNote, rejectNote.isEmpty() ? null : BAD);
+        setStatus("Measured. Replaying " + replayName + " ..." + rejectNote, rejectNote.isEmpty() ? null : BAD);
         startReplay();
     }
     private void updateHint() {
         long budget = iv(scratchKb) * 1024L;
         int b = iv(blockSize) > 0 ? iv(blockSize) : BlockSizeCalculator.compute(budget);
+        if (b > 0) b = Math.min(b, Math.max(iv(aRows), Math.max(iv(aCols), iv(bCols))));   // the multiplier never uses a tile larger than the matrices
         long need = b == 0 ? 0 : BlockSizeCalculator.bytesNeeded(b);
         boolean bad = b == 0 || need > budget;
         blockHint.setText(b == 0 ? "Blocked rejects: budget < 24 B" : "tile " + b + "x" + b + " = " + human(need) + (bad ? " > budget" : ""));
@@ -330,13 +341,17 @@ public class MatrixComputeLab extends JFrame {
         stopReplay();
         shown = batchStart = trace.size();
         refresh();
+        if (pendingCards != null) { pendingCards.run(); pendingCards = null; }
         setStatus("Finished. C computed (" + replayName + " shown)." + rejectNote, rejectNote.isEmpty() ? null : BAD);
     }
 
     private void stopReplay() { if (replayTimer != null) { replayTimer.stop(); replayTimer = null; } }
     private void refresh() { cModel.fireTableDataChanged(); canvas.repaint(); }
+    private Card[] allCards() { return new Card[]{cardOk, cardTime, cardScratch, cardTraffic}; }
     private void clearResult() {
         stopReplay();
+        pendingCards = null;
+        for (Card c : allCards()) c.set("-", GRAY);          // never leave an old result on screen
         rejectNote = "";
         resultC = null;
         trace = null;
@@ -398,8 +413,11 @@ public class MatrixComputeLab extends JFrame {
     private static String compact(double v) {
         if (v >= 1e6) return String.format(Locale.ROOT, "%.2f M", v / 1e6);
         if (v >= 1e4) return String.format(Locale.ROOT, "%.1f K", v / 1e3);
-        return String.format(Locale.ROOT, v == Math.rint(v) ? "%.0f" : "%.2f", v);
+        return sig(v);
     }
+    /** 3 significant digits without exponent or trailing zeros: 0.00061 stays 0.00061, 301.307 becomes 301. */
+    private static String sig(double v) { return v == 0 ? "0" : new BigDecimal(v).round(new MathContext(3)).stripTrailingZeros().toPlainString(); }
+    private static String fmtTime(double millis) { return millis < 1 ? sig(millis * 1000) + " \u00B5s" : sig(millis) + " ms"; }
     private static JPanel form(String title, String[] labels, JComponent[] comps) {
         JPanel p = new JPanel(new GridBagLayout());
         p.setBorder(BorderFactory.createTitledBorder(title));
